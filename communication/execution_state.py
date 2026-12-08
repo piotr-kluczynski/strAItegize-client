@@ -16,7 +16,15 @@ class ExecutionState(SessionState):
         is_next_round_upkeep = None
         
         while not data_received:
-            received_msg = self.context.get_next_message(timeout=None)
+            received_msg = self.context.get_next_message(
+                timeout=None,
+                expected_types={
+                    MessageType.EndRound,
+                    MessageType.EndSimulation,
+                    MessageType.ToolResponse,
+                    MessageType.Error,
+                },
+            )
         
             # Server disconnected (detected by message_receiver in communication_context)
             if received_msg is None:
@@ -32,8 +40,16 @@ class ExecutionState(SessionState):
                     print(f"[{self.name}] Received round end message misses data.")
             elif received_msg.msg_type == MessageType.EndSimulation:
                 return None
+            elif received_msg.msg_type == MessageType.ToolResponse:
+                # Order submission response from server, continue waiting for EndRound
+                continue
+            elif received_msg.msg_type == MessageType.Error:
+                err_desc = received_msg.payload.get("desc", "Server error")
+                err_details = received_msg.payload.get("details", "")
+                print(f"[{self.name}] Server rejected orders: {err_desc} {err_details}")
+                raise RuntimeError(f"Server rejected orders: {err_desc} {err_details}")
             else:
-                print(f"[{self.name}] Incorrect message received from the server.")
+                print(f"[{self.name}] Incorrect message received from the server: {received_msg.msg_type}")
 
         # Changing the state
         if is_next_round_upkeep:

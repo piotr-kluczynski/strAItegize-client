@@ -1,6 +1,7 @@
 from strAItegize_common.communication.message_types import MessageType
 
 from communication.communication_context import CommunicationContext
+from communication.session_state import PhaseRecoveryRequired
 from user_interface.user_interface import UserInterface, ui_mapping
 
 class GameController:
@@ -95,13 +96,50 @@ class GameController:
         additional_data["units"] = known_units
         return additional_data
 
+    def _resume_recovered_phase(self, message) -> bool | None:
+        if message.msg_type == MessageType.Upkeep:
+            return True
+        if message.msg_type == MessageType.StartRound:
+            return False
+        if message.msg_type == MessageType.EndRound:
+            return self.communication.end_round()
+        if message.msg_type == MessageType.EndSimulation:
+            return None
+        raise RuntimeError(f"Cannot resume from recovered message {message.msg_type}.")
+
     def start_simulation(self) -> None:
         requested_tiles = False
 
         while True:
-            if self.is_next_round_upkeep:
-                upkeep_data = self.communication.await_upkeep()
-                if not upkeep_data:
+            try:
+                if self.is_next_round_upkeep:
+                    upkeep_data = self.communication.await_upkeep()
+                    if not upkeep_data:
+                        break
+
+                    # Requesting additional tiles data if first round
+                    if not requested_tiles:
+                        tile_data = self._request_data(
+                            request_type=MessageType.GetTiles,
+                            request_args={}
+                        )
+
+                        self.user_interface.ui_context.set_tiles_data(tile_data=tile_data["tiles_list"])
+                        requested_tiles = True
+
+                    additional_data = self._collect_additional_data("Upkeep")
+                    self.user_interface.ui_context.set_upkeep_data(upkeep_data, additional_data)
+                    self.user_interface.run()
+
+                    recruitment = [
+                        choice.model_dump()
+                        for choice in self.user_interface.ui_context.recruitment.values()
+                    ]
+                    self.communication.submit_recruitment(recruitment=recruitment)
+
+                self.user_interface.ui_context.reset_temp_data()
+                round_data = self.communication.await_round_start()
+                if not round_data:
                     break
 
                 # Requesting additional tiles data if first round
@@ -111,40 +149,31 @@ class GameController:
                         request_args={}
                     )
 
-                    self.user_interface.ui_context.set_tiles_data(tile_data=tile_data["tiles_list"])
+                    self.user_interface.ui_context.set_tiles_data(tiles_data=tile_data["tiles_list"])
                     requested_tiles = True
 
-                additional_data = self._collect_additional_data("Upkeep")
-                self.user_interface.ui_context.set_upkeep_data(upkeep_data, additional_data)
+                additional_data = self._collect_additional_data("Planning")
+                self.user_interface.ui_context.set_round_data(round_data, additional_data)
                 self.user_interface.run()
 
-                recruitment = [
-                    choice.model_dump()
-                    for choice in self.user_interface.ui_context.recruitment.values()
-                ]
-                self.communication.submit_recruitment(recruitment=recruitment)
-
-            self.user_interface.ui_context.reset_temp_data()
-            round_data = self.communication.await_round_start()
-            if not round_data:
-                break
-
-            # Requesting additional tiles data if first round
-            if not requested_tiles:
-                tile_data = self._request_data(
-                    request_type=MessageType.GetTiles,
-                    request_args={}
-                )
-
-                self.user_interface.ui_context.set_tiles_data(tiles_data=tile_data["tiles_list"])
-                requested_tiles = True
-
-            additional_data = self._collect_additional_data("Planning")
-            self.user_interface.ui_context.set_round_data(round_data, additional_data)
-            self.user_interface.run()
-
-            orders = [order.model_dump() for order in self.user_interface.ui_context.orders.values()]
-            self.communication.submit_orders(orders=orders)
-            self.is_next_round_upkeep = self.communication.end_round()
-            if self.is_next_round_upkeep is None:
-                break
+                while True:
+                    orders = [order.model_dump() for order in self.user_interface.ui_context.orders.values()]
+                    try:
+                        self.communication.submit_orders(orders=orders)
+                        self.is_next_round_upkeep = self.communication.end_round()
+                        if self.is_next_round_upkeep is None:
+                            return
+                        break
+                    except PhaseRecoveryRequired:
+                        raise
+                    except RuntimeError as e:
+                        print(f"[GameController] Server rejected orders: {e}")
+                        self.user_interface.ui_context.notify_server_error(str(e))
+                        self.user_interface.run()
+                        # After re-run, loop again to re-submit
+            except PhaseRecoveryRequired as recovery:
+                next_phase_is_upkeep = self._resume_recovered_phase(recovery.message)
+                if next_phase_is_upkeep is None:
+                    return
+                self.user_interface.ui_context.reset_temp_data()
+                self.is_next_round_upkeep = next_phase_is_upkeep

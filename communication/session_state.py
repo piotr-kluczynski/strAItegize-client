@@ -6,6 +6,13 @@ from strAItegize_common.communication.message_model import MessageModel
 from strAItegize_common.communication.message_types import MessageType
 from strAItegize_common.communication.session_phases import SessionPhase
 
+
+class PhaseRecoveryRequired(RuntimeError):
+    def __init__(self, message: MessageModel):
+        self.message = message
+        super().__init__(f"Simulation phase recovered via {message.msg_type}.")
+
+
 class SessionState(ABC):
     def __init__(self, context):
         self.context = context

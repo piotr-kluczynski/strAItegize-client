@@ -24,7 +24,10 @@ class LobbyState(SessionState):
         is_start_upkeep = None
 
         while not data_received:
-            received_msg = self.context.get_next_message(timeout=session_data_timeout)
+            received_msg = self.context.get_next_message(
+                timeout=session_data_timeout,
+                expected_types={MessageType.StartSimulation, MessageType.ToolResponse},
+            )
 
             # Server disconnected (detected by message_receiver in communication_context)
             if received_msg is None:

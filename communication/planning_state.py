@@ -13,14 +13,19 @@ class PlanningState(SessionState):
 
     def handle_await_round_start(self) -> dict:
         while True:
-            msg = self.context.get_next_message(timeout=None)
+            msg = self.context.get_next_message(
+                timeout=None,
+                expected_types={MessageType.StartRound, MessageType.ToolResponse},
+            )
             if msg is None:
                 self.context.disconnect_from_server()
                 return {}
             if msg.msg_type == MessageType.StartRound:
                 return msg.payload
+            elif msg.msg_type == MessageType.ToolResponse:
+                continue
             else:
-                print(f"[{self.name}] Unexpected message while waiting for upkeep: {msg.msg_type}")
+                print(f"[{self.name}] Unexpected message while waiting for round start: {msg.msg_type}")
 
     def handle_submit_orders(self, orders: list):
         # Sending the orders to the server
@@ -34,7 +39,21 @@ class PlanningState(SessionState):
         )
         self.context.send_to_server(msg=message)
 
-        # Changing the state
+        response = self.context.get_next_message(
+            timeout=None,
+            expected_types={MessageType.ToolResponse, MessageType.Error},
+        )
+        if response is None:
+            self.context.disconnect_from_server()
+            raise ConnectionError("Simulation disconnected while validating orders.")
+        if response.msg_type == MessageType.Error or response.error:
+            description = response.payload.get("desc", response.error or "Server rejected orders.")
+            details = response.payload.get("details")
+            if details:
+                description = f"{description}: {details}"
+            raise RuntimeError(description)
+
         self.context.transition_to(execution_state.ExecutionState(context=self.context))
+        return True
 
 execution_state = importlib.import_module("communication.execution_state")

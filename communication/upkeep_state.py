@@ -13,12 +13,17 @@ class UpkeepState(SessionState):
 
     def handle_await_upkeep(self) -> dict:
         while True:
-            msg = self.context.get_next_message(timeout=None)
+            msg = self.context.get_next_message(
+                timeout=None,
+                expected_types={MessageType.Upkeep, MessageType.ToolResponse},
+            )
             if msg is None:
                 self.context.disconnect_from_server()
                 return {}
             if msg.msg_type == MessageType.Upkeep:
                 return msg.payload
+            elif msg.msg_type == MessageType.ToolResponse:
+                continue
             else:
                 print(f"[{self.name}] Unexpected message while waiting for upkeep: {msg.msg_type}")
     

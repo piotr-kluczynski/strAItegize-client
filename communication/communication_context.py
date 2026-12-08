@@ -2,7 +2,7 @@ import socket
 import threading
 import queue
 
-from communication.session_state import SessionState
+from communication.session_state import PhaseRecoveryRequired, SessionState
 from communication.lobby_state import LobbyState
 from communication.planning_state import PlanningState
 from communication.upkeep_state import UpkeepState
@@ -37,6 +37,7 @@ class CommunicationContext:
     def __init__(self):
         self.current_round = 0
         self.simulation_port = None
+        self.pending_phase_messages: list[MessageModel] = []
         
         self.simulation_socket = socket.socket(
             socket.AF_INET,
@@ -65,21 +66,18 @@ class CommunicationContext:
         print(f"[COMM] Disconnected from the simulation.")
 
     def handle_state_update(self, expected_phase: SessionPhase):
-        if expected_phase == SessionPhase.LobbyPhase:
-            self.state = LobbyState(context=self)
-            self.state.handle_start_simulation()
-
-        elif expected_phase == SessionPhase.PlanningPhase:
-            self.state = PlanningState(context=self)
-            self.state.handle_await_round_start()
-
-        elif expected_phase == SessionPhase.UpkeepPhase:
-            self.state = UpkeepState(context=self)
-            self.state.handle_await_upkeep()
-
-        elif expected_phase == SessionPhase.ExecutionPHase:
-            self.state = ExecutionState(context=self)
-            self.state.handle_end_round()
+        state_by_phase = {
+            SessionPhase.LobbyPhase: LobbyState,
+            SessionPhase.PlanningPhase: PlanningState,
+            SessionPhase.UpkeepPhase: UpkeepState,
+            SessionPhase.ExecutionPHase: ExecutionState,
+        }
+        try:
+            phase = SessionPhase(expected_phase)
+            state_type = state_by_phase[phase]
+        except (ValueError, KeyError) as error:
+            raise ValueError(f"Unsupported simulation phase: {expected_phase}") from error
+        self.transition_to(state_type(context=self))
 
     # Inbox Access and Management
     def start_listening(self):
@@ -113,8 +111,27 @@ class CommunicationContext:
 
         self.inbox.put(None)
 
-    def get_next_message(self, timeout: float = None) -> dict:
+    def get_next_message(
+        self,
+        timeout: float = None,
+        expected_types: set[MessageType] | None = None,
+    ) -> MessageModel | None:
+        phase_message_types = {
+            MessageType.StartSimulation,
+            MessageType.Upkeep,
+            MessageType.StartRound,
+            MessageType.EndRound,
+            MessageType.EndSimulation,
+        }
+
         while True:
+            if expected_types is not None:
+                for index, pending_message in enumerate(self.pending_phase_messages):
+                    if pending_message.msg_type in expected_types:
+                        message = self.pending_phase_messages.pop(index)
+                        self.current_round = message.round_idx
+                        return message
+
             try:
                 raw_message = self.inbox.get(timeout=timeout)
             except queue.Empty:
@@ -128,6 +145,13 @@ class CommunicationContext:
                 continue
 
             self.current_round = message.round_idx
+            if (
+                expected_types is not None
+                and message.msg_type in phase_message_types
+                and message.msg_type not in expected_types
+            ):
+                self.pending_phase_messages.append(message)
+                raise PhaseRecoveryRequired(message)
             return message
 
     # High-level functions for other classes
@@ -180,7 +204,10 @@ class CommunicationContext:
         # Receiving and parsing the response
         response_timeout = 60.0
 
-        response = self.get_next_message(timeout=response_timeout)
+        response = self.get_next_message(
+            timeout=response_timeout,
+            expected_types={MessageType.ToolResponse, MessageType.Error},
+        )
     
         if not response:
             return {

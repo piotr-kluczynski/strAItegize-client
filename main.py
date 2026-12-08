@@ -2,7 +2,7 @@ import argparse
 
 from game_controller import GameController
 
-available_scenarios = ["console"]
+available_scenarios = ["console", "gui", "graphic"]
 
 # Setting up app console line parameters
 parser = argparse.ArgumentParser(prog="StrAItegize - Centralized Multi-Agent System")
